@@ -58,12 +58,16 @@ fn read_request(stream: &mut TcpStream) -> String {
     String::from_utf8_lossy(&raw).into_owned()
 }
 
-fn publish(dir: &std::path::Path, port: u16) {
-    std::fs::write(
-        dir.join("api.json"),
-        format!(r#"{{"port":{port},"token":"deadbeef"}}"#),
-    )
-    .expect("publishing the address");
+/// Where the CLI will look, asked of the same code it asks.
+fn api_file() -> std::path::PathBuf {
+    issuers::store::api_file_path().expect("an address file path")
+}
+
+fn publish(_dir: &std::path::Path, port: u16) {
+    let path = api_file();
+    std::fs::create_dir_all(path.parent().unwrap()).expect("the run directory");
+    std::fs::write(path, format!(r#"{{"port":{port},"token":"deadbeef"}}"#))
+        .expect("publishing the address");
 }
 
 fn run(line: &str) -> (Result<(), Failure>, String) {
@@ -87,9 +91,12 @@ fn the_cli_end_to_end() {
     let db = dir.join("issues.db");
     // Safety: this test file is a process of its own and runs one test.
     unsafe { std::env::set_var("ISSUERS_DB", &db) };
+    // An explicit database publishes under the data directory, so keep that
+    // in the scratch directory too rather than the real ~/.config.
+    unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir) };
 
     // ---- the app is not running ---------------------------------------------
-    let _ = std::fs::remove_file(dir.join("api.json"));
+    let _ = std::fs::remove_file(api_file());
     let (outcome, _) = run("list");
     let failure = outcome.expect_err("no address file means no API");
     assert_eq!(
@@ -112,7 +119,7 @@ fn the_cli_end_to_end() {
     // ---- an address file that cannot be read --------------------------------
     // Present, so "not running" would be the wrong answer, but unusable — so
     // this is a failure rather than an absence, and exits 1 rather than 3.
-    std::fs::write(dir.join("api.json"), "not json").expect("an unreadable address");
+    std::fs::write(api_file(), "not json").expect("an unreadable address");
     let failure = run("list").0.expect_err("the address cannot be parsed");
     assert_eq!(failure.code(), 1, "unreadable is not the same as absent");
     assert!(failure.message().contains("not readable"), "{failure:?}");

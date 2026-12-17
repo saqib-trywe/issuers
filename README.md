@@ -176,9 +176,10 @@ client on stdin.
 ## HTTP API
 
 While the app runs, it serves a small JSON API on `127.0.0.1`. The port and a
-bearer token are written to `api.json` next to the database, readable only by
-you. The token changes on every launch, so read the file each time rather than
-saving the token:
+bearer token are written to an address file readable only by you (see
+[Where the data lives](#where-the-data-lives) for where). The token changes on
+every launch, so read the file each time rather than saving the token. For the
+global tracker:
 
 ```sh
 f=~/.config/issuers/api.json
@@ -201,19 +202,28 @@ refuse.
 
 ## Where the data lives
 
-Everything is in `~/.config/issuers/` (or `$XDG_CONFIG_HOME/issuers` if that is
-set to an absolute path):
+The app, the CLI and the MCP server each pick a database the same way, first
+match wins:
 
-- `issues.db`: the SQLite database, holding Issues, Tags and settings
-- `api.json`: the API's port and token for the current launch
+1. `ISSUERS_DB`, if set: that file. Use it for a scratch database while
+   developing: `ISSUERS_DB=/tmp/scratch.db cargo run`.
+2. A `.issuers/` directory **in the current directory** (not its parents):
+   that repository's own tracker, `.issuers/issues.db`, which can be committed
+   with the code. Run things from the repository's root.
+3. Otherwise your global tracker, in `~/.config/issuers/` (or
+   `$XDG_CONFIG_HOME/issuers` if that is set to an absolute path). Opening the
+   app from Finder, the Dock or Spotlight always lands here, and the CLI says
+   so on stderr when it does.
 
-Set `ISSUERS_DB` to use a different database. `api.json` is then written next
-to that database, and the CLI and MCP server follow the same variable. Use it
-for a scratch database while developing:
+The global directory holds:
 
-```sh
-ISSUERS_DB=/tmp/scratch.db cargo run
-```
+- `issues.db`: the global tracker, holding Issues, Tags and settings
+- `api.json`: the API's port and token while the app runs on the global tracker
+- `run/<hash>.json`: the same for any other database, named after its path, so
+  a token is never written into a repository
+
+For a repository's tracker, start the app from the repository's root so it
+finds `.issuers/`, for example `cd ~/code/thing && Issuers`.
 
 On first launch, the app moves data from an older install under
 `~/Library/Application Support/` to the new location. The older

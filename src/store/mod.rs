@@ -48,18 +48,20 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens the database at [`db_path`], creating parent directories and
+    /// Opens the database [`locate`] finds, creating parent directories and
     /// applying migrations.
     pub fn open() -> Result<Self> {
-        if db_path_override().is_none() {
+        let located = locate()?;
+        // Old installs only ever held the global tracker.
+        if let Located::Global(_) = located {
             migrate_legacy_data_dirs()?;
         }
-        let path = db_path()?;
+        let path = located.path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating data directory {}", parent.display()))?;
         }
-        Self::open_at(&path)
+        Self::open_at(path)
     }
 
     pub fn open_at(path: &Path) -> Result<Self> {
@@ -266,16 +268,83 @@ pub mod settings_keys {
     pub const UI_TAG: &str = "ui.tag";
 }
 
-/// The database file location: `$ISSUERS_DB` when set, then the legacy
-/// `$ISSUE_TRACKER_DB`, otherwise the data directory.
-///
-/// Only resolves; it never touches the disk. The CLI and the MCP server call
-/// it to find `api.json`, and a client must not move the app's data about.
-pub fn db_path() -> Result<PathBuf> {
-    if let Some(override_path) = db_path_override() {
-        return Ok(override_path);
+/// A repository's own tracker: this directory, in the directory a program is
+/// started from, holding [`DB_FILE_NAME`].
+pub const TRACKER_DIR_NAME: &str = ".issuers";
+
+/// Which database to use, and why — the why decides where its `api.json`
+/// lives and whether an old install is carried across.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Located {
+    /// Named by `$ISSUERS_DB` (or the legacy `$ISSUE_TRACKER_DB`).
+    Explicit(PathBuf),
+    /// `.issuers/issues.db` in the current directory.
+    Tracker(PathBuf),
+    /// The personal tracker in the data directory.
+    Global(PathBuf),
+}
+
+impl Located {
+    pub fn path(&self) -> &Path {
+        match self {
+            Located::Explicit(path) | Located::Tracker(path) | Located::Global(path) => path,
+        }
     }
-    Ok(data_dir()?.join(DB_FILE_NAME))
+}
+
+/// The database to use: `$ISSUERS_DB` when set, then the legacy
+/// `$ISSUE_TRACKER_DB`, then `.issuers/` in the current directory, otherwise
+/// the global one in the data directory.
+///
+/// The current directory only, never its parents: a repository's tracker is
+/// found from the repository's root, which is where an agent session and a
+/// terminal start. Paths come back absolute with symlinks resolved, so every
+/// program that names one database by a different spelling agrees on its
+/// `api.json`.
+///
+/// Reads the disk but never writes it. The CLI and the MCP server call it to
+/// find `api.json`, and a client must not move the app's data about.
+pub fn locate() -> Result<Located> {
+    let cwd = std::env::current_dir().context("reading the current directory")?;
+    locate_in(db_path_override(), &cwd, || {
+        Ok(data_dir()?.join(DB_FILE_NAME))
+    })
+}
+
+fn locate_in(
+    override_path: Option<PathBuf>,
+    cwd: &Path,
+    global: impl FnOnce() -> Result<PathBuf>,
+) -> Result<Located> {
+    if let Some(path) = override_path {
+        // `join` leaves an absolute path as it is.
+        return Ok(Located::Explicit(resolve(&cwd.join(path))));
+    }
+    let tracker = cwd.join(TRACKER_DIR_NAME);
+    if tracker.is_dir() {
+        return Ok(Located::Tracker(resolve(&tracker.join(DB_FILE_NAME))));
+    }
+    Ok(Located::Global(global()?))
+}
+
+/// `path` with symlinks resolved, for a file that may not exist yet: the
+/// deepest ancestor that does is canonicalised and the rest appended.
+fn resolve(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut existing = path;
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            return missing.iter().rev().fold(real, |at, part| at.join(part));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_os_string());
+                existing = parent;
+            }
+            // Nothing on the way up exists; the best we can say is the path.
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 fn db_path_override() -> Option<PathBuf> {
@@ -406,13 +475,37 @@ fn copy_then_remove(from: &Path, to: &Path) -> Result<()> {
     std::fs::remove_file(from).with_context(|| format!("removing {}", from.display()))
 }
 
-/// Where the API publishes its port and token, beside the database so the two
-/// live and die together.
+/// Where the API publishes its port and token.
 ///
 /// Its presence means the app is running: it is written once the listener is
 /// bound and removed on the way out.
 pub fn api_file_path() -> Result<PathBuf> {
-    Ok(db_path()?.with_file_name("api.json"))
+    Ok(api_file_for(&locate()?, &data_dir()?))
+}
+
+/// Beside the global database, where it has always been. Any other database
+/// may sit in a repository, and a bearer token must never be committed, so
+/// its file goes under the data directory instead, named for the database.
+///
+/// Public so a test that spawns a client can say where to publish without
+/// changing its own process's environment.
+pub fn api_file_for(located: &Located, data_dir: &Path) -> PathBuf {
+    match located {
+        Located::Global(db) => db.with_file_name("api.json"),
+        Located::Explicit(db) | Located::Tracker(db) => {
+            let key = fnv1a(db.as_os_str().as_encoded_bytes());
+            data_dir.join("run").join(format!("{key:016x}.json"))
+        }
+    }
+}
+
+/// FNV-1a, 64-bit. Written out rather than `DefaultHasher`, whose output is
+/// allowed to change between Rust releases — and the app, the CLI and the MCP
+/// server must agree on it even when built at different times.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 fn format_timestamp(at: DateTime<Utc>) -> String {
@@ -772,15 +865,101 @@ mod tests {
         // Guards the dev-safety property: with either override set, we never
         // resolve to the real data directory — and the new name wins. One
         // test, because the environment is process-wide.
-        unsafe { std::env::set_var(LEGACY_DB_PATH_ENV, "/tmp/legacy-issues.db") };
-        let legacy = db_path().unwrap();
-        unsafe { std::env::set_var(DB_PATH_ENV, "/tmp/scratch-issues.db") };
-        let both = db_path().unwrap();
+        let dir = scratch_dir("env-override");
+        let (legacy_path, new_path) = (dir.join("legacy-issues.db"), dir.join("scratch-issues.db"));
+        unsafe { std::env::set_var(LEGACY_DB_PATH_ENV, &legacy_path) };
+        let legacy = locate().unwrap();
+        unsafe { std::env::set_var(DB_PATH_ENV, &new_path) };
+        let both = locate().unwrap();
         unsafe { std::env::remove_var(DB_PATH_ENV) };
         unsafe { std::env::remove_var(LEGACY_DB_PATH_ENV) };
 
-        assert_eq!(legacy, PathBuf::from("/tmp/legacy-issues.db"));
-        assert_eq!(both, PathBuf::from("/tmp/scratch-issues.db"));
+        assert_eq!(legacy, Located::Explicit(resolve(&legacy_path)));
+        assert_eq!(both, Located::Explicit(resolve(&new_path)));
+    }
+
+    fn no_global() -> Result<PathBuf> {
+        Ok(PathBuf::from("/global/issues.db"))
+    }
+
+    #[test]
+    fn a_tracker_is_found_in_the_current_directory() {
+        let repo = scratch_dir("tracker-here").canonicalize().unwrap();
+        std::fs::create_dir(repo.join(".issuers")).unwrap();
+
+        assert_eq!(
+            locate_in(None, &repo, no_global).unwrap(),
+            Located::Tracker(repo.join(".issuers").join("issues.db"))
+        );
+    }
+
+    #[test]
+    fn a_tracker_in_a_parent_directory_is_not_looked_for() {
+        let repo = scratch_dir("tracker-above");
+        std::fs::create_dir(repo.join(".issuers")).unwrap();
+        std::fs::create_dir(repo.join("src")).unwrap();
+
+        assert_eq!(
+            locate_in(None, &repo.join("src"), no_global).unwrap(),
+            Located::Global(PathBuf::from("/global/issues.db"))
+        );
+    }
+
+    #[test]
+    fn an_explicit_path_beats_a_tracker_and_is_resolved_against_the_cwd() {
+        let repo = scratch_dir("explicit").canonicalize().unwrap();
+        std::fs::create_dir(repo.join(".issuers")).unwrap();
+
+        assert_eq!(
+            locate_in(Some(PathBuf::from("other.db")), &repo, no_global).unwrap(),
+            Located::Explicit(repo.join("other.db"))
+        );
+    }
+
+    #[test]
+    fn two_spellings_of_one_database_resolve_alike() {
+        let root = scratch_dir("spellings");
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+
+        // Neither the file nor `new/` exists yet: the app creates them later,
+        // so a client asking first must already get the same answer.
+        let direct = resolve(&root.join("real/new/issues.db"));
+        let via_link = resolve(&root.join("link/./new/issues.db"));
+        assert_eq!(direct, via_link);
+        assert_eq!(
+            direct,
+            root.canonicalize().unwrap().join("real/new/issues.db")
+        );
+    }
+
+    #[test]
+    fn only_the_global_tracker_keeps_its_api_file_beside_it() {
+        let data = Path::new("/home/me/.config/issuers");
+        let global = Located::Global(data.join("issues.db"));
+        assert_eq!(api_file_for(&global, data), data.join("api.json"));
+
+        let tracker = Located::Tracker(PathBuf::from("/repo/.issuers/issues.db"));
+        let explicit = Located::Explicit(PathBuf::from("/repo/.issuers/issues.db"));
+        let run = api_file_for(&tracker, data);
+        assert!(run.starts_with(data.join("run")), "{}", run.display());
+        // Keyed by the database, not by how it was found.
+        assert_eq!(run, api_file_for(&explicit, data));
+        assert_ne!(
+            run,
+            api_file_for(
+                &Located::Tracker(PathBuf::from("/other/.issuers/issues.db")),
+                data
+            )
+        );
+    }
+
+    #[test]
+    fn the_api_file_key_is_stable_fnv1a() {
+        // Published FNV-1a test vectors: a different value means programs
+        // built from different versions would stop finding each other.
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 
     fn scratch_dir(name: &str) -> PathBuf {
