@@ -58,12 +58,20 @@ struct Session {
     stdin: ChildStdin,
     stdout: BufReader<std::process::ChildStdout>,
     next_id: u64,
+    /// What `initialize` told the agent.
+    instructions: String,
 }
 
 impl Session {
     fn start(database: &std::path::Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_issuers-mcp"))
             .env("ISSUERS_DB", database)
+            // An explicit database publishes under the data directory; keep
+            // that in the scratch directory rather than the real ~/.config.
+            .env(
+                "XDG_CONFIG_HOME",
+                database.parent().expect("a scratch directory"),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -77,9 +85,10 @@ impl Session {
             stdin,
             stdout,
             next_id: 0,
+            instructions: String::new(),
         };
 
-        session.request(
+        let initialized = session.request(
             "initialize",
             json!({
                 "protocolVersion": "2025-11-25",
@@ -87,6 +96,10 @@ impl Session {
                 "clientInfo": { "name": "test", "version": "0" }
             }),
         );
+        session.instructions = initialized["result"]["instructions"]
+            .as_str()
+            .expect("instructions")
+            .to_string();
         session.notify("notifications/initialized");
         session
     }
@@ -129,12 +142,15 @@ impl Drop for Session {
     }
 }
 
+/// Publishes where the server started by [`Session::start`] will look: the
+/// same rule, with the environment it gives the child stated explicitly.
 fn publish(directory: &std::path::Path, port: u16) {
-    std::fs::write(
-        directory.join("api.json"),
-        format!(r#"{{"port":{port},"token":"deadbeef"}}"#),
-    )
-    .expect("publishing the address");
+    use issuers::store::{Located, api_file_for};
+    let database = directory.canonicalize().unwrap().join("issues.db");
+    let path = api_file_for(&Located::Explicit(database), &directory.join("issuers"));
+    std::fs::create_dir_all(path.parent().unwrap()).expect("the run directory");
+    std::fs::write(path, format!(r#"{{"port":{port},"token":"deadbeef"}}"#))
+        .expect("publishing the address");
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -169,6 +185,17 @@ fn error_text(reply: &Value) -> String {
 fn the_handshake_advertises_nine_tools_and_the_domain_s_rules() {
     let directory = scratch("handshake");
     let mut session = Session::start(&directory.join("issues.db"));
+
+    // Which tracker, by its resolved path, so an agent can tell a
+    // repository's tracker from the person's global one.
+    let database = directory.canonicalize().unwrap().join("issues.db");
+    assert!(
+        session
+            .instructions
+            .contains(&format!("ISSUERS_DB, {}", database.display())),
+        "{}",
+        session.instructions
+    );
 
     let listed = session.request("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().expect("tools");

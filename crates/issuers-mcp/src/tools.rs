@@ -202,8 +202,36 @@ impl ServerHandler for Issues {
         // `Implementation::from_build_env` would report the SDK's own name,
         // since its `env!` is expanded where the SDK was compiled.
         info.server_info = Implementation::new("issuers", env!("CARGO_PKG_VERSION"));
-        info.instructions = Some(INSTRUCTIONS.to_string());
+        info.instructions = Some(format!("{INSTRUCTIONS}\n\n{}", which_tracker()));
         info
+    }
+}
+
+/// Which database the tools act on. A repository's tracker is found in the
+/// directory this server was started from only, so an agent started
+/// elsewhere falls back to the person's global one — stated here so that is
+/// noticed before anything is filed in the wrong place.
+fn which_tracker() -> String {
+    use issuers::store::{self, Located};
+    match store::locate() {
+        Ok(Located::Tracker(path)) => {
+            format!(
+                "These tools act on this repository's tracker, {}.",
+                path.display()
+            )
+        }
+        Ok(Located::Explicit(path)) => format!(
+            "These tools act on the tracker named by ISSUERS_DB, {}.",
+            path.display()
+        ),
+        Ok(Located::Global(path)) => format!(
+            "These tools act on the person's global tracker, {}, because there is no \
+             {}/ directory where this server was started. If the work belongs to a \
+             repository with its own tracker, say so rather than filing it here.",
+            path.display(),
+            store::TRACKER_DIR_NAME
+        ),
+        Err(err) => format!("Which tracker these tools act on could not be determined: {err:#}."),
     }
 }
 

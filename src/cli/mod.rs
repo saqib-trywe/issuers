@@ -21,6 +21,7 @@ use crate::domain::{IssueId, Narrowing, ParentFilter, Priority, Status, View};
 
 use crate::client::{self, Client, ClientError, Reply};
 use crate::operations::{self, Call};
+use crate::store::{self, Located};
 use args::{Body, Changes, Colour, Command, Filters, NewIssue};
 
 /// Built from the domain rather than written out, so the list of statuses can
@@ -171,6 +172,16 @@ pub fn run_into(argv: Vec<OsString>, out: &mut dyn WriteColor) -> Result<(), Fai
             writeln!(out, "issue {}", env!("CARGO_PKG_VERSION")).map_err(broken_pipe)
         }
         command => {
+            // Found by the current directory alone, so running from a
+            // repository's subdirectory lands here; saying so makes that
+            // visible before anything is filed in the wrong tracker.
+            if let Ok(Located::Global(path)) = store::locate() {
+                eprintln!(
+                    "issuers-cli: using the global tracker at {} (no {}/ in this directory)",
+                    path.display(),
+                    store::TRACKER_DIR_NAME
+                );
+            }
             let client = client::connect()?;
             dispatch(&client, out, invocation.json, command)
         }

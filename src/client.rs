@@ -62,7 +62,7 @@ impl std::fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
-/// What the app publishes beside the database once its listener is bound.
+/// What the app publishes at `store::api_file_path()` once its listener is bound.
 #[derive(Deserialize)]
 struct Address {
     port: u16,
