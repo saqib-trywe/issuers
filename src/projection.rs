@@ -575,16 +575,6 @@ impl Projection {
         }
         Ok(())
     }
-
-    // ---- settings -----------------------------------------------------------
-
-    pub fn setting(&self, key: &str) -> Result<Option<String>> {
-        self.store.get_setting(key)
-    }
-
-    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        self.store.set_setting(key, value)
-    }
 }
 
 #[cfg(test)]

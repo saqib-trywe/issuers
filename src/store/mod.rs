@@ -8,6 +8,9 @@
 //! `rusqlite` needs no async runtime alongside GPUI's own executor.
 
 mod migrations;
+mod state;
+
+pub use state::State;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -15,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
-use rusqlite::{Connection, OptionalExtension, Row};
+use rusqlite::{Connection, Row};
 
 use crate::domain::{Issue, IssueId, Tag};
 
@@ -209,21 +212,10 @@ impl Store {
         Ok(())
     }
 
-    /// Reads a UI preference. `None` when it has never been set.
-    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        let value = self
-            .conn
-            .query_row(
-                "SELECT value FROM setting WHERE key = ?1",
-                rusqlite::params![key],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(value)
-    }
-
-    /// Writes a UI preference, replacing any existing value.
-    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+    /// Writes a row to the `setting` table, which only databases from before
+    /// `state.db` use — so a test can build one to import from.
+    #[cfg(test)]
+    pub(crate) fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO setting (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -266,6 +258,11 @@ pub mod settings_keys {
     /// The active Tag filter, or absent when none. Distinct from `UI_VIEW` —
     /// a Tag filter narrows *within* a View.
     pub const UI_TAG: &str = "ui.tag";
+
+    /// Working state is filed per tracker; everything else is a preference.
+    pub fn is_working_state(key: &str) -> bool {
+        key.starts_with("ui.")
+    }
 }
 
 /// A repository's own tracker: this directory, in the directory a program is
@@ -571,9 +568,6 @@ mod tests {
             let issue = store
                 .insert(&Issue::draft("survives a restart"))
                 .expect("insert");
-            store
-                .set_setting(settings_keys::UI_VIEW, "Doing")
-                .expect("a setting");
             issue.id
         };
         assert!(path.exists(), "the file was created");
@@ -585,13 +579,6 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].id, id);
         assert_eq!(issues[0].title, "survives a restart");
-        assert_eq!(
-            store
-                .get_setting(settings_keys::UI_VIEW)
-                .unwrap()
-                .as_deref(),
-            Some("Doing")
-        );
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -778,86 +765,6 @@ mod tests {
             format_timestamp(issue.created_at),
             format_timestamp(reloaded.created_at)
         );
-    }
-
-    #[test]
-    fn unset_setting_reads_as_none() {
-        assert_eq!(store().get_setting("theme.light").unwrap(), None);
-    }
-
-    #[test]
-    fn settings_round_trip() {
-        let store = store();
-        store.set_setting("theme.light", "Gruvbox Light").unwrap();
-        assert_eq!(
-            store.get_setting("theme.light").unwrap(),
-            Some("Gruvbox Light".to_string())
-        );
-    }
-
-    #[test]
-    fn setting_a_key_twice_overwrites_rather_than_failing() {
-        let store = store();
-        store.set_setting("theme.dark", "Gruvbox Dark").unwrap();
-        store.set_setting("theme.dark", "Tokyo Night").unwrap();
-
-        assert_eq!(
-            store.get_setting("theme.dark").unwrap(),
-            Some("Tokyo Night".to_string())
-        );
-    }
-
-    #[test]
-    fn settings_are_independent_of_each_other() {
-        let store = store();
-        store.set_setting("theme.light", "Solarized Light").unwrap();
-        store.set_setting("theme.dark", "Solarized Dark").unwrap();
-
-        assert_eq!(
-            store.get_setting("theme.light").unwrap(),
-            Some("Solarized Light".to_string())
-        );
-        assert_eq!(
-            store.get_setting("theme.dark").unwrap(),
-            Some("Solarized Dark".to_string())
-        );
-    }
-
-    #[test]
-    fn sidebar_hidden_round_trips() {
-        let store = store();
-        assert_eq!(
-            store.get_setting(settings_keys::SIDEBAR_HIDDEN).unwrap(),
-            None,
-            "absent means visible"
-        );
-
-        store
-            .set_setting(settings_keys::SIDEBAR_HIDDEN, "true")
-            .unwrap();
-        assert_eq!(
-            store.get_setting(settings_keys::SIDEBAR_HIDDEN).unwrap(),
-            Some("true".to_string())
-        );
-
-        store
-            .set_setting(settings_keys::SIDEBAR_HIDDEN, "false")
-            .unwrap();
-        assert_eq!(
-            store.get_setting(settings_keys::SIDEBAR_HIDDEN).unwrap(),
-            Some("false".to_string())
-        );
-    }
-
-    #[test]
-    fn settings_do_not_disturb_issues() {
-        let store = store();
-        let issue = store.insert(&Issue::draft("unaffected")).unwrap();
-        store.set_setting("theme.light", "Ayu Light").unwrap();
-
-        let issues = store.load_all().unwrap();
-        assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].id, issue.id);
     }
 
     #[test]

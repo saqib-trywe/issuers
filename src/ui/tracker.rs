@@ -24,6 +24,9 @@ use super::theme_catalogue::{ThemeCatalogue, ThemeListDelegate};
 use super::working_state::WorkingState;
 use issuers::domain::{Issue, IssueId, Priority, Status, Tag, View};
 use issuers::projection::{IssuePatch, Projection, Written};
+use issuers::store::{State, settings_keys};
+
+use crate::app_state;
 
 /// The Tag editor in the detail pane. Tags are plain names, so the delegate is
 /// the library's own `SearchableVec` and no custom one is needed.
@@ -106,10 +109,15 @@ pub struct ShowView {
     pub view: View,
 }
 
-/// Reads a preference, treating a read failure as "unset" — a broken settings
-/// row should cost you a theme, not the app.
-fn read_setting(projection: &Projection, key: &str) -> Option<String> {
-    match projection.setting(key) {
+/// Reads a preference or piece of working state, treating a read failure as
+/// "unset" — a broken settings row should cost you a theme, not the app.
+fn read_setting(state: &State, key: &str) -> Option<String> {
+    let read = if settings_keys::is_working_state(key) {
+        state.working(key)
+    } else {
+        state.preference(key)
+    };
+    match read {
         Ok(value) => value,
         Err(err) => {
             eprintln!("failed to read setting {key}: {err:#}");
@@ -227,7 +235,7 @@ impl IssueTracker {
         let (preferences, in_use) = {
             let p = projection.read(cx);
             (
-                Preferences::restore(|key| read_setting(p, key)),
+                Preferences::restore(|key| read_setting(app_state::state(cx), key)),
                 p.tags_in_use(),
             )
         };
@@ -237,7 +245,7 @@ impl IssueTracker {
         // longer resolves falls back to the first visible Issue.
         let working = {
             let p = projection.read(cx);
-            WorkingState::restore(p.issues(), |key| read_setting(p, key))
+            WorkingState::restore(p.issues(), |key| read_setting(app_state::state(cx), key))
         };
 
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Issue title"));
@@ -965,8 +973,14 @@ impl IssueTracker {
     /// you picked, is not worth interrupting anyone over — and a settings
     /// table you cannot write to should not take a working window with it.
     fn persist(&self, pairs: Vec<(&'static str, String)>, cx: &App) {
+        let state = app_state::state(cx);
         for (key, value) in pairs {
-            if let Err(err) = self.projection.read(cx).set_setting(key, &value) {
+            let written = if settings_keys::is_working_state(key) {
+                state.set_working(key, &value)
+            } else {
+                state.set_preference(key, &value)
+            };
+            if let Err(err) = written {
                 eprintln!("failed to save {key}: {err:#}");
             }
         }

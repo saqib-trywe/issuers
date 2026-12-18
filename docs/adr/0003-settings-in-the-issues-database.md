@@ -27,3 +27,15 @@ reason about.
 
 This is cheap to reverse if it stops paying: the table is one migration and the
 data is a handful of rows.
+
+## Superseded in part: settings move to `state.db`
+
+Once a repository could carry its own tracker in `.issuers/issues.db` and
+commit it, a theme choice or a selected Issue in that file would show up as a
+change in every diff, and one person's theme would become the repository's.
+So preferences and working state now live in `state.db` beside the global
+tracker: preferences once, working state keyed by the tracker's database path.
+It is still SQLite through `rusqlite` and a migration runner, so the argument
+above against a second *kind* of persistence still holds. Only the "one file"
+half was given up. The first open copies the global database's `setting` rows
+across. The table itself stays, because migrations are append-only.
