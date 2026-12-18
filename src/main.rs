@@ -8,7 +8,7 @@ use gpui_component::Root;
 
 use issuers::domain;
 use issuers::projection::Projection;
-use issuers::store::Store;
+use issuers::store::{State, Store};
 use ui::IssueTracker;
 
 /// Opens the main window.
@@ -80,6 +80,14 @@ fn main() {
             }
         };
         app_state::set_projection(projection, cx);
+
+        // After `Store::open`, which carries an old install into place for
+        // the first open to import its settings from.
+        let state = State::open().unwrap_or_else(|err| {
+            eprintln!("failed to open state.db, so preferences will not be kept: {err:#}");
+            State::in_memory()
+        });
+        app_state::set_state(state, cx);
 
         // Serves whether or not a window is open, which is the point of it.
         ui::api_server::start(cx);

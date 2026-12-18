@@ -9,6 +9,7 @@
 use gpui::{App, Entity, Global};
 
 use issuers::projection::Projection;
+use issuers::store::State;
 
 struct GlobalProjection(Entity<Projection>);
 
@@ -26,4 +27,19 @@ pub fn set_projection(projection: Entity<Projection>, cx: &mut App) {
 /// anything useful without it.
 pub fn projection(cx: &App) -> Entity<Projection> {
     cx.global::<GlobalProjection>().0.clone()
+}
+
+/// Preferences and working state (`state.db`), for the life of the process.
+struct GlobalState(State);
+
+impl Global for GlobalState {}
+
+/// Installs the app's State. Called once, before the first window.
+pub fn set_state(state: State, cx: &mut App) {
+    cx.set_global(GlobalState(state));
+}
+
+/// Panics if never installed, for the same reason as [`projection`].
+pub fn state(cx: &App) -> &State {
+    &cx.global::<GlobalState>().0
 }

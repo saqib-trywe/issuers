@@ -21,9 +21,9 @@ pub fn migrations() -> Migrations<'static> {
              updated_at TEXT NOT NULL
          );",
         ),
-        // UI preferences live here rather than in a config file so there is a
-        // single persistence mechanism, one file location, and one set of
-        // failure modes. See docs/adr/0003.
+        // UI preferences lived here until they moved to `state.db`, which
+        // imports these rows once; the table stays because migrations are
+        // append-only and an older build may still read it. See docs/adr/0003.
         M::up(
             "CREATE TABLE setting (
              key   TEXT PRIMARY KEY,
