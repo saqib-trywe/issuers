@@ -258,13 +258,59 @@ impl<'a> SubIssues<'a> {
 pub struct Projection {
     store: Store,
     issues: Vec<Issue>,
+    /// How many times the tracker has been replaced under us. An id read in
+    /// one generation may name a different Issue in the next.
+    generation: u64,
 }
 
 impl Projection {
     pub fn load(store: Store) -> Result<Self> {
         let mut issues = store.load_all()?;
         sort_for_display(&mut issues);
-        Ok(Self { store, issues })
+        Ok(Self {
+            store,
+            issues,
+            generation: 0,
+        })
+    }
+
+    /// Reloads if the tracker's file has been replaced — by a `git checkout`
+    /// or a pull — since it was opened.
+    ///
+    /// Every writer calls this first, because a write to the replaced file
+    /// succeeds and is lost. On an error (the file is gone, or needs a newer
+    /// Issuers) nothing is reloaded and the caller must not write. Compare
+    /// [`Self::generation`] across the call before using an id from before it.
+    pub fn sync(&mut self) -> Result<()> {
+        if self.store.is_current()? {
+            return Ok(());
+        }
+        let next = Self::load(self.store.reopen()?)?;
+        *self = Self {
+            generation: self.generation + 1,
+            ..next
+        };
+        Ok(())
+    }
+
+    /// Whether [`Self::sync`] would have nothing to do.
+    pub fn is_current(&self) -> Result<bool> {
+        self.store.is_current()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Whether an edit begun on `before` may be saved to the Issue that now
+    /// has its id: the same Issue, with the edited text as it was.
+    pub fn may_carry_edit(&self, before: &Issue) -> bool {
+        self.get(before.id).is_some_and(|now| {
+            now.created_at == before.created_at
+                && now.title == before.title
+                && now.body == before.body
+                && now.size == before.size
+        })
     }
 
     // ---- reads --------------------------------------------------------------
@@ -1317,5 +1363,81 @@ mod tests {
         let found = reloaded.iter().find(|i| i.id == issue.id).unwrap();
         assert_eq!(found.status, Status::Blocked);
         assert_eq!(found.tags, vec![tag("ui")]);
+    }
+
+    /// Two trackers forked from one file, as on two branches, and a
+    /// projection open on the first. Returns the path it is open on and the
+    /// other branch's file.
+    fn forked(name: &str) -> (std::path::PathBuf, Projection, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("issuers-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, other) = (dir.join("issues.db"), dir.join("other.db"));
+
+        let mut p = Projection::load(Store::open_at(&path).unwrap()).unwrap();
+        filed(&mut p, "shared");
+        filed(&mut p, "edited there");
+        std::fs::copy(&path, &other).unwrap();
+        let mut theirs = Projection::load(Store::open_at(&other).unwrap()).unwrap();
+        theirs
+            .patch(2, IssuePatch::default().title("their title"))
+            .unwrap();
+        (path, p, other)
+    }
+
+    #[test]
+    fn a_replaced_tracker_is_reloaded_and_later_writes_land_in_it() {
+        let (path, mut p, other) = forked("replaced");
+        p.sync().unwrap();
+        p.patch(1, IssuePatch::default().body("mine")).unwrap();
+        p.sync().unwrap();
+        assert_eq!(p.generation(), 0, "our own writes are not a replacement");
+        let (shared, edited) = (p.get(1).cloned().unwrap(), p.get(2).cloned().unwrap());
+
+        // What git does: a different file under the same name.
+        std::fs::rename(&other, &path).unwrap();
+        p.sync().unwrap();
+
+        assert_eq!(p.generation(), 1);
+        assert_eq!(p.get(2).unwrap().title, "their title");
+        assert!(!p.may_carry_edit(&edited), "its title differs there");
+        assert!(!p.may_carry_edit(&shared), "its body differs there");
+        let unchanged = p.get(1).cloned().unwrap();
+        assert!(p.may_carry_edit(&unchanged));
+
+        p.patch(1, IssuePatch::default().title("after")).unwrap();
+        let on_disk = Store::open_at(&path).unwrap().load_all().unwrap();
+        assert!(on_disk.iter().any(|issue| issue.title == "after"));
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_tracker_rewritten_in_place_is_reloaded() {
+        let (path, mut p, _) = forked("in-place");
+        Store::open_at(&path)
+            .unwrap()
+            .insert(&Issue::draft("from elsewhere"))
+            .unwrap();
+        p.sync().unwrap();
+        assert_eq!(p.issues().len(), 3);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_missing_or_unwritten_tracker_is_an_error_and_is_not_created() {
+        let (path, mut p, other) = forked("missing");
+        std::fs::remove_file(&path).unwrap();
+        assert!(p.sync().is_err());
+        assert!(!path.exists(), "no tracker where the branch has none");
+
+        std::fs::write(&path, "").unwrap();
+        assert!(p.sync().is_err());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0, "left alone");
+        assert_eq!(p.issues().len(), 2, "still showing what it had");
+
+        std::fs::rename(&other, &path).unwrap();
+        p.sync().unwrap();
+        assert_eq!(p.get(2).unwrap().title, "their title");
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 }

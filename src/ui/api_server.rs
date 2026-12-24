@@ -278,6 +278,11 @@ fn serve(api: Api, jobs: async_channel::Receiver<Job>, cx: &mut App) {
             let mutating = job.request.method != "GET";
 
             let response = cx.update(|cx| {
+                // Reads too: an agent that has just switched branch must not
+                // be shown the last branch's issues.
+                if let Err(err) = super::tracker::sync_tracker(cx) {
+                    return Response::error(503, format!("{err:#}; nothing was changed"));
+                }
                 if mutating {
                     super::tracker::flush_pending_edits(cx);
                 }
