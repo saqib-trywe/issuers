@@ -11,6 +11,14 @@ nothing in the language below exists to tell them apart.
 
 ## Language
 
+**Tracker**:
+One whole set of Issues, kept in one database. You have a global Tracker, and a
+repository can carry its own, committed with its code. Trackers know nothing of
+each other: an Issue belongs to exactly one, its number and Tags mean something
+only there, and nothing moves between them. Which one you are in depends on
+where you started, not on anything you pick.
+_Avoid_: Project, Workspace, Database
+
 **Issue**:
 A single unit of tracked work. The only first-class record in the system.
 _Avoid_: Ticket, Task, Card, Story
@@ -94,7 +102,7 @@ What a window is currently looking at: a Narrowing, and which Issue within it
 is selected. It belongs to the
 window rather than to the Issues — nothing about an Issue changes because you
 looked at it — and it outlives the window, so reopening the app puts you back
-where you were. A selection that no longer resolves, or a Tag filter whose Tag
+where you were in that Tracker. A selection that no longer resolves, or a Tag filter whose Tag
 no longer exists, is dropped rather than restored.
 _Avoid_: Session, Context, Mode
 
@@ -127,7 +135,8 @@ Sub-issue may be moved to another Parent, or removed from one entirely.
   is to coordinate between people carry no information here.
 - **Project**: no *kind* of record above Issue. Sub-issues group Issues under
   an Issue, but a Parent is an ordinary Issue — there is still nothing of a
-  different sort sitting above one.
+  different sort sitting above one. A repository's Tracker is not a Project
+  either: it is a separate set of Issues, not a grouping within one.
 - **Nesting beyond one level**: a Sub-issue cannot have Sub-issues.
 - **Comment**: a single user talking to themselves. The Issue body serves
   instead.
