@@ -27,6 +27,8 @@ framework behind the Zed editor, and the
 - **Size**: a relative whole number from 0 to 255, with whatever unit you
   choose. A Parent shows a **Total size**: its own Size plus its Sub-issues'.
   So a Parent's own Size should be the work its parts don't cover.
+- **Per-repository trackers**: a repository can carry its own set of issues,
+  committed with the code, with readable diffs. Each opens in its own window.
 - **Cancel vs delete**: cancelling records that you decided not to do
   something. Deleting removes something that should never have existed.
 - Saves edits automatically, follows the system's light/dark appearance, and
@@ -231,14 +233,18 @@ match wins:
 
 The global directory holds:
 
-- `issues.db`: the global tracker, holding Issues, Tags and settings
+- `issues.db`: the global tracker, holding Issues and Tags
+- `state.db`: your themes and sidebar setting, and where you were in each
+  tracker
 - `api.json`: the API's port and token while the app runs on the global tracker
 - `run/<hash>.json`: the same for any other database, named after its path, so
   a token is never written into a repository
 
 For a repository's tracker, run `issuers-cli init` once and then
 `issuers-cli open`, both from the repository's root. Running `Issuers` there
-works too, but ties up the terminal.
+works too, but ties up the terminal. The window's title names the repository.
+[`docs/adr/0014`](docs/adr/0014-a-repository-can-carry-its-own-tracker.md)
+explains the design and its limits.
 
 On first launch, the app moves data from an older install under
 `~/Library/Application Support/` to the new location. The older

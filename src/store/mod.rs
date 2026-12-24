@@ -376,6 +376,17 @@ impl Located {
             Located::Explicit(path) | Located::Tracker(path) | Located::Global(path) => path,
         }
     }
+
+    /// The directory a repository's tracker belongs to, to tell one window
+    /// from another. Read off the path, because `issuers-cli open` names a
+    /// repository's tracker explicitly.
+    pub fn repository_name(&self) -> Option<String> {
+        let dir = self.path().parent()?;
+        if dir.file_name()? != TRACKER_DIR_NAME {
+            return None;
+        }
+        Some(dir.parent()?.file_name()?.to_string_lossy().into_owned())
+    }
 }
 
 /// The database to use: `$ISSUERS_DB` when set, then the legacy
@@ -961,6 +972,17 @@ mod tests {
                 data
             )
         );
+    }
+
+    #[test]
+    fn a_tracker_is_named_after_its_repository_however_it_was_found() {
+        let path = PathBuf::from("/code/thing/.issuers/issues.db");
+        for located in [Located::Tracker(path.clone()), Located::Explicit(path)] {
+            assert_eq!(located.repository_name().as_deref(), Some("thing"));
+        }
+        for path in ["/cfg/issuers/issues.db", "/tmp/scratch.db"] {
+            assert_eq!(Located::Explicit(path.into()).repository_name(), None);
+        }
     }
 
     #[test]

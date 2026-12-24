@@ -70,5 +70,11 @@ so its presence means the app is up. A crash leaves it behind, and a client
 will then find a port that refuses connections. The token changes every launch,
 so clients must read the file rather than hardcoding a secret.
 
+That holds for the global Tracker only. For any other database the file is
+`~/.config/issuers/run/<hash>.json`, named after the database's path, because a
+repository's Tracker is committed (`docs/adr/0014`) and a token written beside
+it would sooner or later be committed too. The hash is FNV-1a of the absolute
+path with symlinks resolved, so every program arrives at the same name.
+
 If the port cannot be bound the app runs normally without an API, because the
 API is a convenience and losing it should never cost you the app you opened.

@@ -8,7 +8,7 @@ use gpui_component::Root;
 
 use issuers::domain;
 use issuers::projection::Projection;
-use issuers::store::{State, Store};
+use issuers::store::{self, State, Store};
 use ui::IssueTracker;
 
 /// Opens the main window.
@@ -22,10 +22,17 @@ fn open_main_window(cx: &mut App) {
     // go stale the moment either wrote.
     let projection = app_state::projection(cx);
 
+    // Each tracker has an instance of its own, and nothing else on screen
+    // says which one this is.
+    let title = match store::locate().ok().and_then(|it| it.repository_name()) {
+        Some(name) => format!("Issuers — {name}"),
+        None => "Issuers".to_string(),
+    };
+
     let opened = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("Issuers".into()),
+                title: Some(title.into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(Bounds {

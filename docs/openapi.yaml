@@ -40,7 +40,7 @@ info:
 
     ## Finding the server
 
-    The port and token are published to `api.json`, beside the database, mode
+    The port and token are published to an address file, `api.json`, mode
     `0600`, and the token is regenerated on every launch — so a client must
     **read that file** rather than hardcode either value:
 
@@ -48,10 +48,13 @@ info:
     { "port": 8787, "token": "…64 hex characters…" }
     ```
 
-    By default that is `~/.config/issuers/api.json`
-    (`$XDG_CONFIG_HOME/issuers/api.json` when that is set), or beside
-    whatever `ISSUERS_DB` names. Port 8787 is only preferred: if it is
-    taken, an ephemeral port is used, which is why the file is authoritative.
+    For the global tracker that is `~/.config/issuers/api.json`
+    (`$XDG_CONFIG_HOME/issuers/api.json` when that is set). For any other
+    database, such as a repository's own, it is `run/<hash>.json` in the same
+    directory, where the hash is the 64-bit FNV-1a of the database's absolute
+    path with symlinks resolved, as 16 hex digits. Port 8787 is only
+    preferred: if it is taken, an ephemeral port is used, which is why the
+    file is authoritative.
 
     A file that exists when the app does not is stale — `api.json` is removed
     on a clean quit, but not when the process is killed — so a connection
