@@ -7,6 +7,7 @@
 //! server, and a typo becomes a usage error instead of a round-trip.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use crate::domain::{IssueId, ParentFilter, Priority, Size, Status, Tag};
 
@@ -91,6 +92,12 @@ impl Changes {
 pub enum Command {
     Help,
     Version,
+    /// Set up a tracker in the current directory.
+    Init,
+    /// Print a tracker's file as text.
+    Dump(PathBuf),
+    /// Open the app on the current tracker.
+    Open,
     List(Filters),
     Show(IssueId),
     New(Box<NewIssue>),
@@ -202,6 +209,15 @@ pub fn parse(argv: Vec<OsString>) -> Result<Invocation, Failure> {
         }
         "tag" => tag(args)?,
         "sub" => sub(args)?,
+        "init" => {
+            rest(args, 0, "init")?;
+            Command::Init
+        }
+        "dump" => Command::Dump(rest(args, 1, "dump")?.remove(0).into()),
+        "open" => {
+            rest(args, 0, "open")?;
+            Command::Open
+        }
         "help" => Command::Help,
         other => {
             return Err(Failure::usage(format!(
@@ -209,6 +225,10 @@ pub fn parse(argv: Vec<OsString>) -> Result<Invocation, Failure> {
             )));
         }
     };
+
+    if json && matches!(command, Command::Init | Command::Dump(_) | Command::Open) {
+        return Err(Failure::usage(format!("{verb} does not take --json")));
+    }
 
     Ok(Invocation {
         json,

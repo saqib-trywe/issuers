@@ -40,3 +40,9 @@ identity already folded case, and matching labels exactly was the odd one out.
 
 A stale `api.json` left by a crash reports the same exit code as a missing one,
 since the remedy is the same, but says so in different words.
+
+`issuers-cli open` came later and does launch the app, which is not the
+auto-launch rejected above: a window appears because one was asked for.
+`issuers-cli dump` does read a database file directly. It only ever reads, and
+what it is given is git's copy of a committed revision, so the app remains the
+single writer.
