@@ -31,8 +31,9 @@ info:
     `title` was missing.
 
     Any request may be answered `503` without being attempted: when more than
-    sixteen connections are already open, when the app is quitting, or when
-    the window's thread has not got to it within thirty seconds. A `503`
+    sixteen connections are already open, when the app is quitting, when the
+    window's thread has not got to it within thirty seconds, or when the
+    tracker's file is missing or unreadable, as on a branch without one. A `503`
     always means **nothing was changed**, so it is safe to retry. A request
     the app has started on is always answered with its real outcome, however
     long that takes.

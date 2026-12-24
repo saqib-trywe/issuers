@@ -24,3 +24,10 @@ Every mutation path must update both SQLite and the in-memory `Vec`, and a
 bug that updates only one of them shows up as a change that vanishes on
 restart. Anything that grows the dataset by orders of magnitude — bulk import,
 sync, or attachments — reopens this decision.
+
+The projection is also only as current as the file it was read from. A tracker
+kept in a repository is replaced by `git checkout`, so `Projection::sync`
+checks before each write, before each API request and when the window becomes
+active, and reloads if it has been. A file watcher was rejected: it is a
+dependency, and checking at those moments already covers everything a person
+or an agent can act on.

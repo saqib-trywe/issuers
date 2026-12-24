@@ -14,10 +14,11 @@ use std::time::Duration;
 use gpui::*;
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 
-use gpui_component::ThemeMode;
+use gpui_component::button::Button;
 use gpui_component::combobox::{ComboboxEvent, ComboboxState};
 use gpui_component::searchable_list::SearchableVec;
 use gpui_component::select::{SelectEvent, SelectState};
+use gpui_component::{ActiveTheme, Sizable, ThemeMode, WindowExt};
 
 use super::preferences::Preferences;
 use super::theme_catalogue::{ThemeCatalogue, ThemeListDelegate};
@@ -152,6 +153,27 @@ pub fn flush_pending_edits(cx: &mut App) {
     cx.default_global::<OpenTrackers>().0 = live;
 }
 
+/// Reloads if the tracker's file has been replaced, saving pending edits
+/// first — [`IssueTracker::write_edits`] decides whether each still belongs.
+pub fn sync_tracker(cx: &mut App) -> anyhow::Result<()> {
+    let projection = app_state::projection(cx);
+    if projection.read(cx).is_current()? {
+        return Ok(());
+    }
+    flush_pending_edits(cx);
+    projection.update(cx, |projection, cx| {
+        cx.notify();
+        projection.sync()
+    })
+}
+
+/// Something the person has to be told, shown until they dismiss it.
+pub(super) struct Notice {
+    pub(super) message: SharedString,
+    /// Typing that could not be saved, for them to copy out.
+    pub(super) unsaved: Option<String>,
+}
+
 /// Registers key bindings. Called once at startup.
 pub fn init(cx: &mut App) {
     cx.default_global::<OpenTrackers>();
@@ -207,6 +229,10 @@ pub struct IssueTracker {
     /// Same debounce trick for View/selection/filter, which change far too
     /// often to write through on every keypress.
     ui_state_task: Option<Task<()>>,
+
+    /// The [`Projection::generation`] this window's ids and inputs are from.
+    generation: u64,
+    notice: Option<Notice>,
 
     /// Every embedded theme, split by mode. Held so a selection can be
     /// resolved back to the config it applies.
@@ -405,6 +431,12 @@ impl IssueTracker {
             // Chrome rather than issues, but this is the only object that
             // lives as long as the window, so it holds the subscription.
             super::theme::observe_system_appearance(window),
+            // Coming back from a terminal is when a branch has been switched.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.sync(cx);
+                }
+            }),
             // Closing the window drops this entity along with any pending
             // debounced write, so flush on the way out.
             cx.on_release(|this, cx| {
@@ -417,6 +449,7 @@ impl IssueTracker {
             }),
         ];
 
+        let generation = projection.read(cx).generation();
         let mut this = Self {
             projection,
             working,
@@ -430,6 +463,8 @@ impl IssueTracker {
             list_focus: cx.focus_handle(),
             save_task: None,
             ui_state_task: None,
+            generation,
+            notice: None,
             catalogue,
             tag_select,
             sub_issue_select,
@@ -539,7 +574,15 @@ impl IssueTracker {
     /// to…" path to forget about.
     fn on_projection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settled = self.settling(cx, |working, issues| working.settle(issues));
-        self.refresh_inputs(settled.selection_moved, window, cx);
+        // After a replacement even a focused input is showing an Issue from
+        // the old tracker, and an open dialog is asking about one.
+        let generation = self.projection.read(cx).generation();
+        let replaced = generation != self.generation;
+        if replaced {
+            self.generation = generation;
+            window.close_all_dialogs(cx);
+        }
+        self.refresh_inputs(settled.selection_moved || replaced, window, cx);
         cx.notify();
     }
 
@@ -608,25 +651,116 @@ impl IssueTracker {
     /// That notification is what drives [`Self::on_projection_changed`], so a
     /// write made here re-settles the view by exactly the path an API write
     /// takes.
+    ///
+    /// If the tracker turns out to have been replaced, the change is dropped:
+    /// it was aimed at an Issue on screen, whose id may now be another's.
     fn write<T>(
-        &self,
+        &mut self,
         cx: &mut App,
         change: impl FnOnce(&mut Projection) -> Written<T>,
     ) -> Option<T> {
-        self.projection
-            .update(cx, |projection, cx| match change(projection) {
-                Ok(value) => {
-                    cx.notify();
-                    Some(value)
-                }
-                Err(err) => {
-                    // Refusals are mostly unreachable from the UI, which
-                    // disables or filters out the controls that would cause
-                    // them; anything arriving here is worth seeing.
-                    eprintln!("failed to write to the issue store: {err}");
-                    None
-                }
+        // Settles any pending edit against the old tracker before it goes.
+        self.sync(cx)?;
+        if self.projection.read(cx).generation() != self.generation {
+            self.notify_person(
+                "The tracker changed on disk, so it was reloaded and your last change was not made."
+                    .into(),
+                None,
+            );
+            return None;
+        }
+        self.apply(cx, change)
+            .inspect_err(|err| {
+                // Refusals are mostly unreachable from the UI, which disables
+                // or filters out the controls that would cause them; anything
+                // arriving here is worth seeing.
+                eprintln!("failed to write to the issue store: {err}");
             })
+            .ok()
+    }
+
+    fn apply<T>(
+        &self,
+        cx: &mut App,
+        change: impl FnOnce(&mut Projection) -> Written<T>,
+    ) -> Written<T> {
+        self.projection.update(cx, |projection, cx| {
+            // Even on failure: the change may have reloaded a replaced tracker.
+            cx.notify();
+            change(projection)
+        })
+    }
+
+    /// Reloads if the tracker's file has been replaced. `None`, with a notice
+    /// up, when it cannot be: then nothing may be written.
+    fn sync(&mut self, cx: &mut App) -> Option<()> {
+        let current = self.projection.read(cx).is_current();
+        if matches!(current, Ok(true)) {
+            return Some(());
+        }
+        if self.save_task.is_some()
+            && let Some(id) = self.working.selected()
+        {
+            self.write_edits(id, cx);
+        }
+        let synced = self.projection.update(cx, |projection, cx| {
+            cx.notify();
+            projection.sync()
+        });
+        synced
+            .inspect_err(|err| {
+                self.notify_person(format!("Changes cannot be saved: {err:#}."), None);
+            })
+            .ok()
+    }
+
+    /// Puts a notice up. One holding unsaved typing is not displaced by one
+    /// that holds none, because it is the only copy.
+    fn notify_person(&mut self, message: String, unsaved: Option<String>) {
+        eprintln!("{message}");
+        if unsaved.is_none() && self.notice.as_ref().is_some_and(|n| n.unsaved.is_some()) {
+            return;
+        }
+        self.notice = Some(Notice {
+            message: message.into(),
+            unsaved,
+        });
+    }
+
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let notice = self.notice.as_ref()?;
+        let unsaved = notice.unsaved.clone();
+        Some(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().warning)
+                .text_color(cx.theme().warning_foreground)
+                .child(div().flex_1().child(notice.message.clone()))
+                .children(unsaved.map(|text| {
+                    Button::new("copy-unsaved")
+                        .small()
+                        .label("Copy My Text")
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        })
+                }))
+                .child(
+                    Button::new("dismiss-notice")
+                        .small()
+                        .label("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     // ---- selection ----------------------------------------------------------
@@ -714,6 +848,7 @@ impl IssueTracker {
         let body = self.body_input.read(cx).value().to_string();
         let typed = self.size_input.read(cx).value().to_string();
 
+        let unsaved = format!("{title}\n\n{body}");
         let patch = IssuePatch::default().title(title).body(body);
         let patch = match typed.trim() {
             "" => patch.clear_size(),
@@ -728,7 +863,31 @@ impl IssueTracker {
             },
         };
 
-        self.write(cx, |projection| projection.patch(id, patch));
+        // Unlike `write`, a replaced tracker does not drop this: it is typing,
+        // so it is carried across if the Issue there is the one that was being
+        // edited, and handed back if not.
+        let projection = self.projection.read(cx);
+        let before = (projection.generation() == self.generation)
+            .then(|| projection.get(id).cloned())
+            .flatten();
+        let generation = self.generation;
+        let saved = self.apply(cx, |projection| {
+            projection.sync()?;
+            let carried = projection.generation() == generation
+                || before.is_some_and(|before| projection.may_carry_edit(&before));
+            if !carried {
+                return Err(
+                    anyhow::anyhow!("the tracker changed on disk and #{id} differs").into(),
+                );
+            }
+            projection.patch(id, patch)
+        });
+        if let Err(err) = saved {
+            self.notify_person(
+                format!("Your edit to #{id} was not saved: {err}."),
+                Some(unsaved),
+            );
+        }
     }
 
     pub(super) fn set_status(
@@ -1222,9 +1381,17 @@ impl Render for IssueTracker {
             .on_action(cx.listener(Self::on_show_view))
             .size_full()
             .flex()
-            .flex_row()
-            .children(sidebar)
-            .child(self.render_issue_list(window, cx))
-            .child(self.render_issue_detail(window, cx))
+            .flex_col()
+            .children(self.render_notice(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .children(sidebar)
+                    .child(self.render_issue_list(window, cx))
+                    .child(self.render_issue_detail(window, cx)),
+            )
     }
 }

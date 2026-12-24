@@ -14,11 +14,13 @@ pub use state::State;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
-use rusqlite::{Connection, Row};
+use rusqlite::{Connection, OpenFlags, Row};
+use rusqlite_migration::MigrationDefinitionError;
 
 use crate::domain::{Issue, IssueId, Tag};
 
@@ -48,6 +50,31 @@ const SELECT_COLUMNS: &str =
 
 pub struct Store {
     conn: Connection,
+    /// Which file `conn` holds open. `None` for an in-memory database.
+    file: Option<OpenFile>,
+}
+
+/// Enough to notice that the database at a path is no longer the one open.
+///
+/// Git replaces a file by unlinking it and writing another, and SQLite goes on
+/// reading and writing the unlinked one without complaint — so every edit after
+/// a branch switch would vanish.
+struct OpenFile {
+    path: PathBuf,
+    /// Device and inode. Cannot be reused while we hold the old file open.
+    id: (u64, u64),
+    /// SQLite's own count of commits made by *other* connections, which
+    /// catches a file rewritten in place. Not the modification time, because
+    /// our own writes move that.
+    data_version: i64,
+}
+
+fn file_id(path: &Path) -> std::io::Result<(u64, u64)> {
+    std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
+}
+
+fn data_version(conn: &Connection) -> Result<i64> {
+    Ok(conn.pragma_query_value(None, "data_version", |row| row.get(0))?)
 }
 
 impl Store {
@@ -68,9 +95,50 @@ impl Store {
     }
 
     pub fn open_at(path: &Path) -> Result<Self> {
-        let conn = Connection::open(path)
+        Self::open_with(path, OpenFlags::default())
+    }
+
+    fn open_with(path: &Path, flags: OpenFlags) -> Result<Self> {
+        // Identified before opening, so a file swapped in between reads as
+        // replaced and is opened again, rather than never being noticed.
+        let before = file_id(path);
+        let conn = Connection::open_with_flags(path, flags)
             .with_context(|| format!("opening database at {}", path.display()))?;
-        Self::prepare(conn)
+        let mut store = Self::prepare(conn)
+            .with_context(|| format!("opening the tracker at {}", path.display()))?;
+        store.file = Some(OpenFile {
+            path: path.to_path_buf(),
+            id: before.or_else(|_| file_id(path))?,
+            data_version: data_version(&store.conn)?,
+        });
+        Ok(store)
+    }
+
+    /// Whether the file at our path is still the one we have open, unchanged
+    /// by anyone else. An error means it is missing altogether, which is what
+    /// checking out a branch without a tracker looks like.
+    pub fn is_current(&self) -> Result<bool> {
+        let Some(file) = &self.file else {
+            return Ok(true);
+        };
+        let id = file_id(&file.path)
+            .with_context(|| format!("the tracker at {} is gone", file.path.display()))?;
+        Ok(id == file.id && data_version(&self.conn)? == file.data_version)
+    }
+
+    /// Opens whatever is at our path now. Never creates it: an empty tracker
+    /// appearing in a branch that has none would be a change nobody made.
+    pub fn reopen(&self) -> Result<Self> {
+        let file = self.file.as_ref().context("an in-memory database")?;
+        // Zero bytes is a file git has created and not yet written; migrating
+        // it would put a schema where the tracker is about to go.
+        if std::fs::metadata(&file.path).is_ok_and(|meta| meta.len() == 0) {
+            bail!("the tracker at {} is empty", file.path.display());
+        }
+        Self::open_with(
+            &file.path,
+            OpenFlags::default().difference(OpenFlags::SQLITE_OPEN_CREATE),
+        )
     }
 
     #[cfg(test)]
@@ -90,8 +158,15 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrations::migrations()
             .to_latest(&mut conn)
-            .context("applying schema migrations")?;
-        Ok(Self { conn })
+            .map_err(|err| match err {
+                rusqlite_migration::Error::MigrationDefinition(
+                    MigrationDefinitionError::DatabaseTooFarAhead,
+                ) => anyhow::anyhow!(
+                    "it was written by a newer version of Issuers; update Issuers to open it"
+                ),
+                err => anyhow::Error::new(err).context("applying schema migrations"),
+            })?;
+        Ok(Self { conn, file: None })
     }
 
     /// Loads every Issue, Tags included. The caller owns the result and
@@ -580,6 +655,19 @@ mod tests {
         assert_eq!(issues[0].id, id);
         assert_eq!(issues[0].title, "survives a restart");
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_tracker_from_a_newer_version_is_refused_by_name() {
+        let dir = scratch_dir("newer-schema");
+        let path = dir.join("issues.db");
+        Store::open_at(&path)
+            .unwrap()
+            .sabotage("PRAGMA user_version = 999");
+
+        let err = Store::open_at(&path).err().expect("refused");
+        assert!(format!("{err:#}").contains("newer version of Issuers"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
