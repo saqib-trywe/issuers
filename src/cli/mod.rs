@@ -10,6 +10,7 @@
 
 pub mod args;
 mod render;
+mod tracker;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
@@ -50,6 +51,11 @@ COMMANDS
   sub add|rm <id> <child>...  Attach or detach sub-issues
   tags                        List the tags in use, with counts
 
+TRACKER COMMANDS
+  init                        Give this directory its own tracker, to commit
+  open                        Open Issuers on this directory's tracker
+  dump <file>                 Print a tracker's file as text, for `git diff`
+
 LIST OPTIONS
   --status <status>           {statuses}
   --tag <name>                Only issues carrying this tag
@@ -77,7 +83,7 @@ Status and priority names are case-insensitive. Deleting is permanent; to
 record that you decided against an issue instead, use --status Cancelled.
 
 Issuers must be running: `issuers-cli` talks to it over a local HTTP API rather than
-opening the database itself.
+opening the database itself. Only init, open and dump work without it.
 ",
         statuses = statuses.join(", "),
         priorities = priorities.join(", "),
@@ -171,6 +177,13 @@ pub fn run_into(argv: Vec<OsString>, out: &mut dyn WriteColor) -> Result<(), Fai
         Command::Version => {
             writeln!(out, "issue {}", env!("CARGO_PKG_VERSION")).map_err(broken_pipe)
         }
+        Command::Init => {
+            let dir = std::env::current_dir()
+                .map_err(|err| Failure::failed(format!("reading the current directory: {err}")))?;
+            tracker::init(out, &dir)
+        }
+        Command::Dump(path) => tracker::dump(out, &path),
+        Command::Open => tracker::open(out),
         command => {
             // Found by the current directory alone, so running from a
             // repository's subdirectory lands here; saying so makes that
@@ -195,7 +208,9 @@ fn dispatch(
     command: Command,
 ) -> Result<(), Failure> {
     match command {
-        Command::Help | Command::Version => unreachable!("handled before connecting"),
+        Command::Help | Command::Version | Command::Init | Command::Dump(_) | Command::Open => {
+            unreachable!("handled before connecting")
+        }
 
         Command::List(filters) => {
             let reply = client.send(&operations::list(&narrowing(filters)))?;

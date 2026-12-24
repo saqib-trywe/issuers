@@ -134,6 +134,20 @@ git log -1 --format=%B | issuers-cli new "Follow up" --body -
 issuers-cli list --json                   # the API's JSON instead of a table
 ```
 
+Three commands are about a tracker rather than its issues, and work with the
+app closed. Run them from a repository's root:
+
+```sh
+issuers-cli init    # give this repository its own tracker, to commit
+issuers-cli open    # open Issuers on it, in an instance of its own
+issuers-cli dump .issuers/issues.db    # the file as text
+```
+
+`init` also sets git up to show readable diffs of the tracker, through `dump`.
+Git keeps that setting per clone, so run `init` again after cloning a
+repository that has a tracker. Two branches that both changed the tracker
+conflict as whole files: keep one side.
+
 Run `issuers-cli --help` for every option. Status and priority names are
 case-insensitive. You can only change an existing Issue's Tags with
 `issuers-cli tag add|rm`, not with `set`.
@@ -222,8 +236,9 @@ The global directory holds:
 - `run/<hash>.json`: the same for any other database, named after its path, so
   a token is never written into a repository
 
-For a repository's tracker, start the app from the repository's root so it
-finds `.issuers/`, for example `cd ~/code/thing && Issuers`.
+For a repository's tracker, run `issuers-cli init` once and then
+`issuers-cli open`, both from the repository's root. Running `Issuers` there
+works too, but ties up the terminal.
 
 On first launch, the app moves data from an older install under
 `~/Library/Application Support/` to the new location. The older

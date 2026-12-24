@@ -43,7 +43,7 @@ const DATA_DIR_NAME: &str = "issuers";
 const LEGACY_DATA_DIR_NAME: &str = "issue-tracker";
 
 /// Where the data directory lives when set, per the XDG Base Directory spec.
-const XDG_CONFIG_HOME_ENV: &str = "XDG_CONFIG_HOME";
+pub const XDG_CONFIG_HOME_ENV: &str = "XDG_CONFIG_HOME";
 
 const SELECT_COLUMNS: &str =
     "id, title, body, status, priority, created_at, updated_at, parent_id, size";
@@ -96,6 +96,20 @@ impl Store {
 
     pub fn open_at(path: &Path) -> Result<Self> {
         Self::open_with(path, OpenFlags::default())
+    }
+
+    /// A copy in memory of a tracker's file, brought up to the current schema
+    /// there. The file may be any committed revision, so it may be older than
+    /// this build, and it is not ours to migrate.
+    pub fn open_snapshot(path: &Path) -> Result<Self> {
+        let opening = || format!("opening {}", path.display());
+        let file = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(opening)?;
+        let mut conn = Connection::open_in_memory()?;
+        rusqlite::backup::Backup::new(&file, &mut conn)
+            .and_then(|copy| copy.run_to_completion(1000, std::time::Duration::ZERO, None))
+            .with_context(opening)?;
+        Self::prepare(conn).with_context(opening)
     }
 
     fn open_with(path: &Path, flags: OpenFlags) -> Result<Self> {
